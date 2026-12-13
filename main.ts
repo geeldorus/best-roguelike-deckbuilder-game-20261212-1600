@@ -19,7 +19,7 @@ mkdirSync(out, { recursive: true });
 cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
 mkdirSync(join(out, 'screenshots'), { recursive: true });
 if (existsSync(join(here, 'screenshots'))) cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
-const ledgerStamp = 'EMBERLEDGER: 144 cards, 44 relics, bank-or-burn';
+const ledgerStamp = 'EMBERLEDGER v2: 144 cards, 132 relics, 36 potions, 36 events, 48 goals — bank it or burn deeper';
 try {
   writeFileSync(join(out, 'dossier.json'), buildDossier(out, caps));
   console.log(ledgerStamp + ' — dossier written to ' + join(out, 'dossier.json'));
