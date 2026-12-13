@@ -1,7 +1,7 @@
 // EMBERLEDGER entry point: screen flow, input, rewards, shop/rest/event
 // resolution, achievements and the screenshot demo states (?shot=...).
 import { makeCard, BASE_CARDS, RELICS, POTIONS, HEROES } from './data-cards.js';
-import { EVENTS } from './data-enemies.js';
+import { EVENTS, ACHIEVEMENTS } from './data-enemies.js';
 import { makeRng, ri, pick, shuffle } from './rng.js';
 import { loadMeta, saveMeta, newRun, genMap, saveRun, loadRun, clearRun, nodeById, potionSlots } from './state.js';
 import { startCombat, beginTurn, playCard, endTurn, combatRewards, drawCards } from './combat.js';
@@ -21,12 +21,31 @@ function unlock(name) {
   saveMeta(G.meta);
 }
 function seeCard(card) { G.meta.seenCards[card.base + '-' + card.suit] = 1; saveMeta(G.meta); }
-function checkMetaGoals() {
-  const seen = Object.keys(G.meta.seenCards).length;
-  if (seen >= 72) unlock('Codex Scholar');
-  if (seen >= 144) unlock('Completionist');
-  if (Object.keys(G.meta.heroesUsed).length >= 3) unlock('Three Heroes');
-  if (G.meta.potionsDrunk >= 10) unlock('Potion Master');
+// Generic goal checks: every ACHIEVEMENTS entry with a metric is tested
+// against live counters whenever they move, so all 48 goals are earnable.
+function checkGoals() {
+  const run = G.run, m = G.meta;
+  if (run && run.kills > (run.killsSynced || 0)) {
+    m.totalKills = (m.totalKills || 0) + run.kills - (run.killsSynced || 0);
+    run.killsSynced = run.kills;
+  }
+  const metrics = {
+    runKills: run ? run.kills : 0, totalKills: m.totalKills || 0,
+    runCombats: run ? run.combatsWon : 0, emberHeld: run ? run.ember : 0,
+    runBanked: run ? run.emberBanked : 0, metaBanked: m.bankedTotal,
+    pushStreak: run ? run.pushStreak : 0, deckSize: run ? run.deck.length : 0,
+    relicCount: run ? run.relics.length : 0, goldHeld: run ? run.gold : 0,
+    goldSpent: run ? run.goldSpent : 0, potionsDrunk: m.potionsDrunk,
+    cardsSeen: Object.keys(m.seenCards).length, foesSeen: Object.keys(m.seenFoes).length,
+    actReached: run ? run.act + 1 : 0, runsStarted: m.runs, runsWon: m.wins,
+    cardsPlayed: run ? (run.cardsPlayed || 0) : 0,
+    eventsResolved: run ? (run.eventsResolved || 0) : 0,
+    elitesWon: run ? (run.elitesWon || 0) : 0,
+    heroesUsed: Object.keys(m.heroesUsed).length,
+  };
+  for (const [name, , metric, threshold] of ACHIEVEMENTS)
+    if (metric && metrics[metric] >= threshold) unlock(name);
+  saveMeta(m);
 }
 function render() {
   const fn = { title: R.renderTitle, map: R.renderMap, combat: R.renderCombat, reward: R.renderReward,
@@ -54,17 +73,17 @@ function gainRelic(relic) {
   if (!relic) return;
   G.run.relics.push(relic);
   if (relic.kind === 'maxHp') { G.run.maxHp += relic.value; G.run.hp += relic.value; }
-  if (G.run.relics.length >= 6) unlock('Relic Hunter');
-  if (G.run.relics.length >= 10) unlock('Museum');
+  checkGoals();
 }
 function gainPotion(name) {
-  if (G.run.potions.length < potionSlots(G.run)) G.run.potions.push(name);
+  if (G.run.potions.length >= potionSlots(G.run)) return false;
+  G.run.potions.push(name); return true;
 }
 function beginRun(heroIdx, asc, seed) {
   G.run = newRun(heroIdx, asc, seed);
   G.rng = makeRng(seed ^ 0x9e3779b9);
-  G.meta.runs++; G.meta.heroesUsed[HEROES[heroIdx].id] = 1; saveMeta(G.meta); checkMetaGoals();
-  G.run.deck.forEach(seeCard);
+  G.meta.runs++; G.meta.heroesUsed[HEROES[heroIdx].id] = 1; saveMeta(G.meta);
+  G.run.deck.forEach(seeCard); checkGoals();
   G.screen = 'map'; G.message = HEROES[heroIdx].name + ' enters Act I. Choose a road.';
   saveRun(G.run); render();
 }
@@ -75,7 +94,7 @@ function enterNode(node) {
     G.combat = startCombat(run, G.rng, node.type);
     G.combat.nodeType = node.type;
     for (const e of G.combat.enemies) G.meta.seenFoes[e.name] = 1;
-    saveMeta(G.meta);
+    saveMeta(G.meta); checkGoals();
     beginTurn(run, G.combat, G.rng);
     G.selected = null; G.screen = 'combat';
     log(node.type === 'boss' ? '♛ ' + G.combat.enemies[0].name : '⚔ ' + G.combat.enemies.map(e => e.name).join(' + '));
@@ -98,6 +117,7 @@ function afterNode() {
     if (run.act >= 2) return finishRun(true);
     run.act++; run.map = genMap(G.rng, run.act); run.atNode = null;
     run.hp = Math.min(run.maxHp, run.hp + Math.round(run.maxHp * 0.25));
+    checkGoals();
     log('Act cleared. The road descends.');
   }
   G.screen = 'map'; saveRun(run); render();
@@ -114,12 +134,13 @@ function finishRun(won) {
   } else sfx.lose();
   G.meta.history.push({ won, hero: HEROES[run.heroIdx].name, act: run.act + 1, kills: run.kills,
     banked: run.emberBanked, deck: run.deck.length, asc: run.ascension });
+  checkGoals();
   saveMeta(G.meta); clearRun(); G.hasSave = false; render();
 }
 function combatWon() {
   const run = G.run, c = G.combat;
   run.combatsWon++;
-  unlock('First Entry');
+  if (c.kind === 'elite') run.elitesWon = (run.elitesWon || 0) + 1;
   if (run.hp >= run.maxHp) unlock('Balanced Books');
   if (c.turn <= 2) unlock('Glass Cannon');
   if (c.turn >= 10) unlock('Marathon');
@@ -128,14 +149,14 @@ function combatWon() {
   if (c.kind === 'boss') unlock(['Act I Auditor', 'Hydra Slayer', 'Mother’s Ruin'][run.act]);
   const heal = run.relics.filter(r => r.kind === 'healAfter').reduce((a, r) => a + r.value, 0);
   if (heal) run.hp = Math.min(run.maxHp, run.hp + heal);
-  const { gold, emberMult } = combatRewards(run, c, G.rng);
+  const { gold, spoils, bonus, emberMult } = combatRewards(run, c, G.rng);
   run.gold += gold;
-  if (run.gold >= 400) unlock('Rich');
   const relic = (c.kind !== 'combat' || G.rng() < 0.25) ? randomRelic(G.rng) : null;
   if (relic) gainRelic(relic);
-  const potion = G.rng() < 0.4 ? pick(G.rng, POTIONS)[0] : null;
-  if (potion) gainPotion(potion);
-  G.reward = { gold, emberMult, relic, potion, cards: [randomCard(G.rng), randomCard(G.rng), randomCard(G.rng)] };
+  let potion = G.rng() < 0.4 ? pick(G.rng, POTIONS)[0] : null;
+  if (potion && !gainPotion(potion)) { run.gold += 25; potion = null; }
+  G.reward = { gold, spoils, bonus, emberMult, relic, potion, cards: [randomCard(G.rng), randomCard(G.rng), randomCard(G.rng)] };
+  checkGoals();
   G.screen = 'reward'; G.message = '';
   sfx.coin(); saveRun(run); render();
 }
@@ -144,15 +165,15 @@ function bankEmber() {
   const gold = run.ember * 2, heal = Math.min(14, 4 + Math.floor(run.ember / 6));
   run.gold += gold; run.hp = Math.min(run.maxHp, run.hp + heal);
   run.emberBanked += run.ember; G.meta.bankedTotal += run.ember;
-  if (run.emberBanked >= 200) unlock('Vault Keeper');
   log(`🏦 Banked ${run.ember} Ember → +${gold}g, healed ${heal}.`);
   run.ember = 0; run.pushStreak = 0; run.depthBonus = 0;
+  checkGoals();
   saveMeta(G.meta); sfx.bank();
 }
 function pushDeeper() {
   const run = G.run;
   run.pushStreak++; run.depthBonus++;
-  if (run.pushStreak >= 3) unlock('Deep Diver');
+  checkGoals();
   log(`🔥 Pushing deeper — streak ${run.pushStreak}, loot ×${(1 + run.ember / 100).toFixed(2)}, foes +${run.depthBonus * 12}%.`);
   sfx.play();
 }
@@ -196,7 +217,7 @@ const actions = {
   potion: el => {
     const run = G.run, i = +el.dataset.i, name = run.potions[i];
     const def = POTIONS.find(p => p[0] === name); if (!def) return;
-    run.potions.splice(i, 1); G.meta.potionsDrunk++; checkMetaGoals();
+    run.potions.splice(i, 1); G.meta.potionsDrunk++;
     const [, kind, v] = def, c = G.combat;
     if (kind === 'heal') run.hp = Math.min(run.maxHp, run.hp + v);
     else if (kind === 'gold') run.gold += v;
@@ -212,42 +233,40 @@ const actions = {
       if (kind === 'poisonAll') for (const e of c.enemies) if (!e.dead) e.poison += v;
       if (kind === 'vulnAll') for (const e of c.enemies) if (!e.dead) e.vuln += v;
     }
+    checkGoals();
     log('🧪 Drank ' + name + '.'); sfx.coin(); render();
   },
   pickcard: el => {
     const card = G.reward.cards[+el.dataset.i];
-    G.run.deck.push(card); seeCard(card);
-    if (G.run.deck.length >= 20) unlock('Card Sharp');
-    if (G.run.deck.length >= 30) unlock('Full Ledger');
+    G.run.deck.push(card); seeCard(card); checkGoals();
     log('Added ' + card.name + ' to the deck. Now: bank or push?');
     G.screen = 'map'; G.pendingDecision = true; render();
   },
-  skipcard: () => { G.run.gold += 15; log('Skipped the card (+15g). Now: bank or push?'); G.screen = 'map'; G.pendingDecision = true; render(); },
+  skipcard: () => { G.run.gold += 15; checkGoals(); log('Skipped the card (+15g). Now: bank or push?'); G.screen = 'map'; G.pendingDecision = true; render(); },
   bank: () => { if (G.combat && !G.combat.over && G.screen === 'combat') return; bankEmber(); G.pendingDecision = false; afterNode(); },
   push: () => { if (G.combat && !G.combat.over && G.screen === 'combat') return; pushDeeper(); G.pendingDecision = false; afterNode(); },
   buycard: el => {
     const it = G.shop.cards[+el.dataset.i];
     if (it.sold || G.run.gold < it.price) { G.message = it.sold ? 'Already sold.' : 'Not enough gold.'; render(); return; }
     G.run.gold -= it.price; G.run.goldSpent += it.price; it.sold = true;
-    G.run.deck.push(it.card); seeCard(it.card);
-    if (G.run.goldSpent >= 300) unlock('Big Spender');
+    G.run.deck.push(it.card); seeCard(it.card); checkGoals();
     G.message = 'Bought ' + it.card.name + '.'; sfx.coin(); render();
   },
   buyrelic: () => {
     const s = G.shop;
     if (s.relicSold || G.run.gold < s.relicPrice) { G.message = 'Cannot buy that relic.'; render(); return; }
-    G.run.gold -= s.relicPrice; G.run.goldSpent += s.relicPrice; s.relicSold = true;
+    G.run.gold -= s.relicPrice; G.run.goldSpent += s.relicPrice; s.relicSold = true; checkGoals();
     gainRelic(s.relic); G.message = 'Relic gained: ' + s.relic.name; sfx.bank(); render();
   },
   buypotion: () => {
     const s = G.shop;
     if (G.run.gold < s.potionPrice || G.run.potions.length >= potionSlots(G.run)) { G.message = 'Cannot buy that potion.'; render(); return; }
-    G.run.gold -= s.potionPrice; gainPotion(s.potion); G.message = 'Potion bought.'; render();
+    G.run.gold -= s.potionPrice; G.run.goldSpent += s.potionPrice; gainPotion(s.potion); checkGoals(); G.message = 'Potion bought.'; render();
   },
   removecard: () => {
     const s = G.shop;
     if (G.run.gold < s.removePrice || G.run.deck.length <= 5) { G.message = 'Cannot remove a card now.'; render(); return; }
-    G.run.gold -= s.removePrice;
+    G.run.gold -= s.removePrice; G.run.goldSpent += s.removePrice; checkGoals();
     const basics = G.run.deck.map((c, i) => [c, i]).filter(([c]) => c.rarity === 'common');
     const [, idx] = basics.length ? pick(G.rng, basics) : [null, ri(G.rng, G.run.deck.length)];
     const [gone] = G.run.deck.splice(idx, 1);
@@ -269,54 +288,100 @@ function doPlay(i, targetId) {
   G.selected = null;
   if (!res.ok) { G.message = res.why; render(); return; }
   seeCard(card);
-  if (G.run.ember >= 50) unlock('Ember Baron');
+  G.run.cardsPlayed = (G.run.cardsPlayed || 0) + 1;
   if (G.combat.blockThisTurn >= 30) unlock('Iron Wall');
+  checkGoals();
   log('Played ' + card.name + ' (+' + res.emberGain + ' Ember → ' + G.run.ember + ').');
   if (card.fx.dmg) sfx.hit(); else if (card.fx.block) sfx.block(); else sfx.play();
   if (G.combat.over && G.combat.won) return combatWon();
   render();
 }
+// Data-driven event resolution: each choice in EVENTS carries an outcome
+// object; this executes it. Prices (negative gold/ember, cost, gamble
+// stakes) are checked first — if you cannot pay, the event stays open
+// with an explanation instead of silently eating the choice.
 function resolveEvent(choice) {
-  const run = G.run, ev = G.event, title = ev[0];
+  const run = G.run, ev = G.event;
+  const [, , o] = ev[2][choice] || [];
+  if (!o) return;
+  const price = (o.cost || 0) + (o.gold < 0 ? -o.gold : 0) + (o.gamble ? o.gamble.cost : 0);
+  if (run.gold < price) { G.message = `That costs ${price}g — you hold ${run.gold}g. Choose another way.`; render(); return; }
+  if (o.ember < 0 && run.ember < -o.ember) { G.message = 'Not enough unbanked Ember for that.'; render(); return; }
+  if ((o.spendEmber || o.gambleEmber) && run.ember <= 0) { G.message = 'You hold no Ember to stake. Choose another way.'; render(); return; }
+  const parts = [];
   const gainCard = rarity => { const c = randomCard(G.rng, rarity); run.deck.push(c); return c.name; };
-  let msg = '';
-  const key = title + ':' + choice;
-  if (key === 'The Burning Ledger:0') { run.hp -= 6; msg = 'Gained ' + gainCard('rare') + ', lost 6 HP.'; }
-  else if (key === 'The Burning Ledger:1') { run.hp = Math.min(run.maxHp, run.hp + 12); msg = 'Healed 12.'; }
-  else if (key === 'The Burning Ledger:2') { run.ember += 15; msg = 'Banked 15 Ember (unbanked).'; }
-  else if (key === 'A Toll of Teeth:0') { if (run.gold >= 40) { run.gold -= 40; const r = randomRelic(G.rng); gainRelic(r); msg = 'Paid 40g, gained ' + (r ? r.name : 'nothing') + '.'; } else msg = 'Not enough gold — you slip past, ashamed.'; }
-  else if (key === 'A Toll of Teeth:1') { const node = nodeById(run, run.atNode); node.type = 'elite'; return enterNode({ ...node, type: 'elite' }); }
-  else if (key === 'A Toll of Teeth:2') { run.hp -= 8; msg = 'Lost 8 HP on the long way round.'; }
-  else if (key === 'The Glass Orchard:0') { run.maxHp += 6; run.hp += 6; msg = '+6 Max HP.'; }
-  else if (key === 'The Glass Orchard:1') { run.gold += 70; msg = '+70 gold.'; }
-  else if (key === 'The Glass Orchard:2') { const pool = run.deck.map((c, i) => [c, i]).filter(([c]) => !c.upgraded); if (pool.length) { const [c, i] = pick(G.rng, pool); run.deck[i] = makeCard(c.base, c.suit, true); msg = 'Upgraded ' + run.deck[i].name + '.'; } }
-  else if (key === 'Old Mira’s Mirror:0') { const basics = run.deck.map((c, i) => [c, i]).filter(([c]) => c.rarity === 'common'); if (basics.length) { const [, idx] = pick(G.rng, basics); msg = 'Removed ' + run.deck.splice(idx, 1)[0].name + '.'; } }
-  else if (key === 'Old Mira’s Mirror:1') { gainPotion(pick(G.rng, POTIONS)[0]); run.hp -= 5; msg = 'Gained a potion, lost 5 HP.'; }
-  else if (key === 'The Ember Shrine:0') { const g = run.ember * 2; run.gold += g; run.emberBanked += run.ember; G.meta.bankedTotal += run.ember; run.ember = 0; msg = 'Converted Ember to +' + g + 'g.'; saveMeta(G.meta); }
-  else if (key === 'The Ember Shrine:1') { run.hp = Math.min(run.maxHp, run.hp + 16); msg = 'Healed 16.'; }
-  else if (key === 'The Ember Shrine:2') { run.ember += 20; run.frailNext = true; msg = '+20 Ember, Frail next combat.'; }
-  else if (key === 'A Game of Ledger Dice:0') { if (run.gold >= 30) { run.gold -= 30; if (G.rng() < 0.5) { run.gold += 90; msg = 'You win 90g!'; } else msg = 'The dice say no. -30g.'; } else msg = 'Not enough gold to bet.'; }
-  else if (key === 'A Game of Ledger Dice:1') { if (G.rng() < 0.5) { run.ember *= 2; msg = 'Ember doubled to ' + run.ember + '!'; } else { run.ember = 0; msg = 'Ember lost to the dice.'; } }
-  else if (key === 'A Game of Ledger Dice:2') { run.hp = Math.min(run.maxHp, run.hp + 6); msg = 'Healed 6.'; }
-  else if (key === 'The Flooded Vault:0') { const r = randomRelic(G.rng); gainRelic(r); run.hp -= 10; msg = 'Gained ' + (r ? r.name : 'a relic') + ', lost 10 HP.'; }
-  else if (key === 'The Flooded Vault:1') { run.gold += 55; msg = '+55 gold.'; }
-  else if (key === 'The Flooded Vault:2') { let n = 0; for (let k = 0; k < 2; k++) { const pool = run.deck.map((c, i) => [c, i]).filter(([c]) => !c.upgraded); if (pool.length) { const [c, i] = pick(G.rng, pool); run.deck[i] = makeCard(c.base, c.suit, true); n++; } } msg = 'Upgraded ' + n + ' cards.'; }
-  else if (key === 'Thorn Market:0') { const basics = run.deck.map((c, i) => [c, i]).filter(([c]) => c.rarity === 'common'); if (basics.length) { const [, idx] = pick(G.rng, basics); run.deck.splice(idx, 1); } run.gold += 60; msg = 'Sold a memory: +60g, deck thinned.'; }
-  else if (key === 'Thorn Market:1') msg = 'Gained ' + gainCard('uncommon') + '.';
-  else if (key === 'Thorn Market:2') { gainPotion(pick(G.rng, POTIONS)[0]); msg = 'Gained a potion.'; }
-  else if (key === 'The Silent Auction:0') { if (run.gold >= 50) { run.gold -= 50; msg = 'Won ' + gainCard('rare') + '.'; } else msg = 'Outbid — not enough gold.'; }
-  else if (key === 'The Silent Auction:1') { const r = randomRelic(G.rng); gainRelic(r); run.ember = 0; msg = 'Traded all Ember for ' + (r ? r.name : 'a relic') + '.'; }
-  else if (key === 'The Silent Auction:2') { run.hp = Math.min(run.maxHp, run.hp + 8); msg = 'Healed 8.'; }
-  else if (key === 'Cinder Rain:0') { run.ember += 12; msg = '+12 Ember.'; }
-  else if (key === 'Cinder Rain:1') { run.hp = Math.min(run.maxHp, run.hp + 10); msg = 'Healed 10.'; }
-  else if (key === 'Cinder Rain:2') { run.hp -= 6; const pool = run.deck.map((c, i) => [c, i]).filter(([c]) => !c.upgraded); if (pool.length) { const [c, i] = pick(G.rng, pool); run.deck[i] = makeCard(c.base, c.suit, true); } msg = 'Lost 6 HP, upgraded a card.'; }
-  else if (key === 'The Widow’s Abacus:0') { run.maxHp += 8; run.hp += 8; msg = '+8 Max HP.'; }
-  else if (key === 'The Widow’s Abacus:1') msg = 'Gained ' + gainCard('uncommon') + '.';
-  else if (key === 'The Widow’s Abacus:2') { run.gold += 40; msg = '+40 gold.'; }
-  else if (key === 'A Door With No Wall:0') { gainPotion(pick(G.rng, POTIONS)[0]); run.gold += 30; msg = 'A potion and 30g.'; }
-  else if (key === 'A Door With No Wall:1') { if (G.rng() < 0.5) { const r = randomRelic(G.rng); gainRelic(r); msg = 'Picked it: ' + (r ? r.name : 'relic') + '.'; } else { run.hp -= 12; msg = 'Trapped! Lost 12 HP.'; } }
-  else msg = 'You walk on. The road keeps its secrets.';
-  log(msg);
+  const gainPower = () => {
+    const pool = BASE_CARDS.map((b, i) => [b, i]).filter(([b]) => b[1] === 'power');
+    const [, idx] = pick(G.rng, pool);
+    const c = makeCard(idx, ri(G.rng, 4), false); seeCard(c); run.deck.push(c); return c.name;
+  };
+  const gainRelicOrGold = () => {
+    const r = randomRelic(G.rng);
+    if (r) { gainRelic(r); return 'Gained relic ' + r.name + '.'; }
+    run.gold += 40; return 'The relic shelf is bare — took 40g instead.';
+  };
+  const upgradeCards = n => {
+    let done = 0;
+    for (let k = 0; k < n; k++) {
+      const pool = run.deck.map((c, i) => [c, i]).filter(([c]) => !c.upgraded);
+      if (!pool.length) break;
+      const [c, i] = pick(G.rng, pool);
+      run.deck[i] = makeCard(c.base, c.suit, true); done++;
+      parts.push('Upgraded ' + run.deck[i].name + '.');
+    }
+    if (!done) { run.gold += 20; parts.push('Nothing left to upgrade — took 20g.'); }
+  };
+  if (price) { run.gold -= price; run.goldSpent += price; }
+  if (o.gold > 0) { run.gold += o.gold; parts.push('+' + o.gold + ' gold.'); }
+  if (o.hp) { run.hp += o.hp; parts.push((o.hp < 0 ? 'Lost ' + -o.hp : 'Gained ' + o.hp) + ' HP.'); }
+  if (o.heal) { const h = Math.min(o.heal, run.maxHp - run.hp); run.hp += h; parts.push('Healed ' + h + ' HP.'); }
+  if (o.maxhp) { run.maxHp += o.maxhp; run.hp += o.maxhp; parts.push('+' + o.maxhp + ' Max HP.'); }
+  if (o.ember) { run.ember += o.ember; parts.push((o.ember > 0 ? 'Banked ' : 'Spent ') + Math.abs(o.ember) + ' Ember (unbanked).'); }
+  if (o.convertEmber) {
+    const g = run.ember * o.convertEmber;
+    run.gold += g; run.emberBanked += run.ember; G.meta.bankedTotal += run.ember;
+    parts.push('Converted Ember to +' + g + 'g.'); run.ember = 0; saveMeta(G.meta);
+  }
+  if (o.spendEmber) { run.ember = 0; parts.push(gainRelicOrGold()); }
+  if (o.card) for (let k = 0; k < (o.cards || 1); k++) parts.push('Gained ' + gainCard(o.card) + '.');
+  if (o.power) parts.push('Gained ' + gainPower() + '.');
+  if (o.relic) parts.push(gainRelicOrGold());
+  if (o.potion) for (let k = 0; k < (o.potions || 1); k++) {
+    const name = pick(G.rng, POTIONS)[0];
+    if (gainPotion(name)) parts.push('Gained potion ' + name + '.');
+    else { run.gold += 25; parts.push('Potion belt full — sold it for 25g.'); }
+  }
+  if (o.upgrade) upgradeCards(o.upgrade);
+  if (o.remove) {
+    if (run.deck.length > 5) {
+      const basics = run.deck.map((c, i) => [c, i]).filter(([c]) => c.rarity === 'common');
+      const [, idx] = basics.length ? pick(G.rng, basics) : [null, ri(G.rng, run.deck.length)];
+      parts.push('Removed ' + run.deck.splice(idx, 1)[0].name + ' from the deck.');
+    } else { run.gold += 25; parts.push('Deck too thin to cut — took 25g instead.'); }
+  }
+  if (o.frail) { run.frailNext = true; parts.push('Frail next combat.'); }
+  if (o.gamble) {
+    if (G.rng() < 0.5) { run.gold += o.gamble.winGold; parts.push('The gamble pays: +' + o.gamble.winGold + ' gold!'); }
+    else parts.push('The gamble fails. The stake is gone.');
+  }
+  if (o.gambleEmber) {
+    if (G.rng() < 0.5) { run.ember *= 2; parts.push('Ember doubled to ' + run.ember + '!'); }
+    else { run.ember = 0; parts.push('Your Ember is lost to the gamble.'); }
+  }
+  if (o.gambleRelic) {
+    if (G.rng() < 0.5) parts.push(gainRelicOrGold());
+    else { run.hp -= o.gambleRelic.hp; parts.push('Trapped! Lost ' + o.gambleRelic.hp + ' HP.'); }
+  }
+  if (o.nothing) parts.push('You walk on. The road keeps its secrets.');
+  run.eventsResolved = (run.eventsResolved || 0) + 1;
+  if (o.elite) {
+    checkGoals();
+    const node = nodeById(run, run.atNode);
+    node.type = 'elite';
+    return enterNode({ ...node, type: 'elite' });
+  }
+  log(parts.join(' ') || 'Done.');
+  checkGoals();
   if (run.hp <= 0) return finishRun(false);
   afterNode();
 }
@@ -338,36 +403,42 @@ function demoState(kind) {
   G.run = newRun(0, 2, seed);
   const run = G.run;
   run.act = 2; run.hp = 54; run.maxHp = 86; run.gold = 237; run.ember = 47; run.emberBanked = 186;
-  run.pushStreak = 2; run.depthBonus = 2; run.kills = 23; run.combatsWon = 14;
+  run.pushStreak = 2; run.depthBonus = 2; run.kills = 23; run.killsSynced = 23; run.combatsWon = 14;
+  run.cardsPlayed = 47; run.eventsResolved = 4; run.elitesWon = 3; run.goldSpent = 340;
   run.deck = shuffle(G.rng, [[25,0],[26,1],[32,0],[14,0],[19,3],[28,3],[12,0],[16,0],[22,2],[29,0],[24,0],[18,2],[13,3],[15,2],[34,0],[0,0],[1,2],[2,0],[6,2],[9,0],[27,1],[33,2]]
     .map(([b, s], i) => makeCard(b, s, i % 3 === 0)));
-  run.relics = RELICS.filter((_, i) => i % 5 === 0).slice(0, 9);
-  run.potions = ['Ember Tonic', 'Venom Vial', 'Spark Draught'];
+  run.relics = RELICS.filter((_, i) => i % 15 === 0).slice(0, 9);
+  run.potions = ['Greater Ember Tonic', 'Grand Venom Vial', 'Spark Draught'];
   run.map = genMap(G.rng, 2);
   run.log = ['Beat the Gilt Hydra.', 'Pushed deeper — streak 2.', 'Played Ember Cascade (+6 Ember).', 'Madam Compound hexes you.'];
   for (let b = 0; b < 36; b++) for (let s = 0; s < 3; s++) G.meta.seenCards[b + '-' + s] = 1;
-  for (let i = 0; i < 17; i++) G.meta.seenFoes['foe' + i] = 1;
-  ['First Entry','Ember Baron','Act I Auditor','Hydra Slayer','Card Sharp','Relic Hunter','Deep Diver','Rich','Glass Cannon','Poison Pen Pal','Iron Wall'].forEach(a => G.meta.achievements[a] = 1);
+  for (let i = 0; i < 29; i++) G.meta.seenFoes['foe' + i] = 1;
+  ['First Entry','Ember Baron','Act I Auditor','Hydra Slayer','Card Sharp','Relic Hunter','Deep Diver','Glass Cannon','Poison Pen Pal','Iron Wall','Winning Streak','Ledger of Blood','Red Ink Rising','Into the Deep','Suit Scholar','Foe Cataloguer','Road Scholar','Elite Hunter','Museum'].forEach(a => G.meta.achievements[a] = 1);
   if (kind === 'map') {
     run.atNode = run.map[3][1].id;
     run.map.slice(0, 4).forEach(row => row.forEach(n => n.done = true));
     G.screen = 'map'; G.message = 'Act III — Mother Ledger waits at the top. Ember ×1.47 rides with you.';
   } else if (kind === 'codex') { G.screen = 'codex'; G.returnTo = 'title'; }
   else if (kind === 'reward') {
-    G.reward = { gold: 118, emberMult: '1.47', relic: RELICS[20], potion: 'Venom Vial',
+    G.reward = { gold: 118, spoils: 80, bonus: 38, emberMult: '1.47', relic: RELICS[20], potion: 'Grand Venom Vial',
       cards: [makeCard(34, 0, true), makeCard(27, 1, false), makeCard(29, 3, true)] };
     G.screen = 'reward';
   } else {
     G.combat = startCombat(run, G.rng, kind === 'boss' ? 'boss' : 'elite');
     if (kind !== 'boss') {
-      G.combat.enemies = G.combat.enemies.slice(0, 2);
-      const extra = startCombat(run, G.rng, 'combat').enemies[0];
-      extra.id = 2; G.combat.enemies.push(extra);
+      // Staged elite trio with three distinct silhouettes for the cover.
+      const mk = (id, name, shape, hp, maxHp, intent) => ({ id, name, shape, hp, maxHp, block: 0,
+        str: 0, vuln: 0, weak: 0, poison: 0, intent, pattern: [intent], step: 0, dead: false });
+      G.combat.enemies = [
+        mk(0, 'Thorn Knight Yara', 'knight', 76, 123, 'def:14'),
+        mk(1, 'Madam Compound', 'nun', 97, 129, 'atk:12x2'),
+        mk(2, 'Vault Serpent', 'serpent', 58, 129, 'poison:6'),
+      ];
     }
     beginTurn(run, G.combat, G.rng);
     G.combat.turn = 4; G.combat.energy = 3; G.combat.block = 14; G.combat.str = 3; G.combat.thorns = 2;
     G.combat.hand = [makeCard(32, 0, true), makeCard(16, 0, false), makeCard(14, 0, false), makeCard(28, 3, true), makeCard(25, 0, false), makeCard(18, 2, true)];
-    G.combat.enemies.forEach((e, i) => { e.hp = Math.round(e.maxHp * [0.62, 0.84, 0.45][i]); e.vuln = i === 0 ? 2 : 0; e.poison = i === 2 ? 6 : 0; });
+    G.combat.enemies.forEach((e, i) => { e.vuln = i === 0 ? 2 : 0; e.poison = i === 2 ? 6 : 0; });
     G.screen = 'combat';
     G.message = 'Turn 4 — 47 Ember unbanked. One solid hit spills 23. Bank after this fight, or push?';
   }

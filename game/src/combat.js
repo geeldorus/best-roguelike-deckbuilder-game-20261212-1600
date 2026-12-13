@@ -156,7 +156,9 @@ export function endTurn(run, c, rng) {
 }
 export function combatRewards(run, c, rng) {
   const base = c.kind === 'boss' ? 90 : c.kind === 'elite' ? 55 : 28;
+  const spoils = base + ri(rng, 20);
   const mult = 1 + run.ember / 100 + relicSum(run, 'goldBonus') / 100;
-  const gold = Math.round((base + ri(rng, 20)) * mult);
-  return { gold, emberMult: mult.toFixed(2) };
+  const gold = Math.round(spoils * mult);
+  // spoils/bonus let the reward ledger show the multiplier working.
+  return { gold, spoils, bonus: gold - spoils, emberMult: mult.toFixed(2) };
 }

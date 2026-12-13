@@ -5,11 +5,11 @@ import { makeRng, ri, shuffle } from './rng.js';
 export const META_KEY = 'emberledger-meta-v1';
 export const RUN_KEY = 'emberledger-run-v1';
 export function loadMeta() {
-  try { return JSON.parse(localStorage.getItem(META_KEY)) || freshMeta(); }
+  try { return { ...freshMeta(), ...(JSON.parse(localStorage.getItem(META_KEY)) || {}) }; }
   catch (e) { return freshMeta(); }
 }
 function freshMeta() {
-  return { bankedTotal: 0, wins: 0, runs: 0, ascUnlocked: 0, achievements: {}, seenCards: {}, seenFoes: {}, heroesUsed: {}, history: [], potionsDrunk: 0 };
+  return { bankedTotal: 0, wins: 0, runs: 0, ascUnlocked: 0, achievements: {}, seenCards: {}, seenFoes: {}, heroesUsed: {}, history: [], potionsDrunk: 0, totalKills: 0 };
 }
 export function saveMeta(m) { try { localStorage.setItem(META_KEY, JSON.stringify(m)); } catch (e) {} }
 
@@ -56,7 +56,8 @@ export function newRun(heroIdx, ascension, seed) {
     relics: [relic], potions: ['Ember Tonic'],
     ember: 0, emberBanked: 0, pushStreak: 0, depthBonus: 0,
     map: genMap(rng, 0), atNode: null, visited: [], kills: 0, combatsWon: 0,
-    goldSpent: 0, frailNext: false, log: ['The ledger opens. Bank the ember, or burn deeper.'],
+    goldSpent: 0, cardsPlayed: 0, eventsResolved: 0, elitesWon: 0, killsSynced: 0,
+    frailNext: false, log: ['The ledger opens. Bank the ember, or burn deeper.'],
   };
   if (ascension >= 1) run.maxHp -= 5, run.hp -= 5;
   if (ascension >= 3) run.gold = 49;
